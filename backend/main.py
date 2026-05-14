@@ -112,6 +112,21 @@ async def serve_local_file(request: Request, path: str = Query(...)):
     )
 
 
+@app.get("/file-info")
+async def file_info(path: str = Query(...)):
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail=f"File not found: {path}")
+
+    stat_info = file_path.stat()
+    return {
+        "path": str(file_path),
+        "size": stat_info.st_size,
+        "modified_at": stat_info.st_mtime,
+        "name": file_path.name,
+    }
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}

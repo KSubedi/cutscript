@@ -3,14 +3,20 @@ import { useEditorStore } from '../store/editorStore';
 import { useVideoSync } from '../hooks/useVideoSync';
 import { Play, Pause, SkipBack, SkipForward, Volume2 } from 'lucide-react';
 
+const PRELOAD_THRESHOLD_BYTES = 800 * 1024 * 1024; // 800MB
+
 export default function VideoPlayer() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoUrl = useEditorStore((s) => s.videoUrl);
+  const videoPath = useEditorStore((s) => s.videoPath);
+  const backendUrl = useEditorStore((s) => s.backendUrl);
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const duration = useEditorStore((s) => s.duration);
   const { seekTo, togglePlay } = useVideoSync(videoRef);
 
   const [displayTime, setDisplayTime] = useState(0);
+  const [playbackUrl, setPlaybackUrl] = useState<string | null>(null);
+  const [sourceMode, setSourceMode] = useState<'streaming' | 'cached' | 'loading'>('streaming');
 
   useEffect(() => {
     const video = videoRef.current;
@@ -23,6 +29,57 @@ export default function VideoPlayer() {
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [videoUrl]);
+
+  useEffect(() => {
+    let isCancelled = false;
+    let objectUrl: string | null = null;
+
+    const preload = async () => {
+      if (!videoUrl || !videoPath || !backendUrl) {
+        setPlaybackUrl(videoUrl);
+        return;
+      }
+
+      try {
+        setSourceMode('loading');
+
+        const infoRes = await fetch(`${backendUrl}/file-info?path=${encodeURIComponent(videoPath)}`);
+        if (!infoRes.ok) throw new Error('file info unavailable');
+        const info = await infoRes.json();
+        const size = Number(info.size || 0);
+
+        if (!size || size > PRELOAD_THRESHOLD_BYTES) {
+          if (!isCancelled) {
+            setPlaybackUrl(videoUrl);
+            setSourceMode('streaming');
+          }
+          return;
+        }
+
+        const mediaRes = await fetch(videoUrl);
+        if (!mediaRes.ok) throw new Error(`media fetch failed: ${mediaRes.status}`);
+        const blob = await mediaRes.blob();
+        objectUrl = URL.createObjectURL(blob);
+
+        if (!isCancelled) {
+          setPlaybackUrl(objectUrl);
+          setSourceMode('cached');
+        }
+      } catch {
+        if (!isCancelled) {
+          setPlaybackUrl(videoUrl);
+          setSourceMode('streaming');
+        }
+      }
+    };
+
+    preload();
+
+    return () => {
+      isCancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [videoUrl, videoPath, backendUrl]);
 
   const formatTime = (seconds: number) => {
     const m = Math.floor(seconds / 60);
@@ -61,8 +118,9 @@ export default function VideoPlayer() {
       <div className="flex-1 flex items-center justify-center bg-black rounded-lg overflow-hidden min-h-0">
         <video
           ref={videoRef}
-          src={videoUrl}
+          src={playbackUrl || videoUrl}
           className="max-w-full max-h-full object-contain"
+          preload="auto"
           playsInline
           onClick={togglePlay}
         />
@@ -98,6 +156,15 @@ export default function VideoPlayer() {
             <Volume2 className="w-3.5 h-3.5" />
             <span className="font-mono">
               {formatTime(displayTime)} / {formatTime(duration)}
+            </span>
+            <span className={`px-2 py-0.5 rounded border text-[10px] ${
+              sourceMode === 'cached'
+                ? 'border-editor-success/40 text-editor-success'
+                : sourceMode === 'loading'
+                ? 'border-editor-accent/40 text-editor-accent'
+                : 'border-editor-border text-editor-text-muted'
+            }`}>
+              {sourceMode === 'cached' ? 'Local cached' : sourceMode === 'loading' ? 'Preloading…' : 'Streaming'}
             </span>
           </div>
         </div>

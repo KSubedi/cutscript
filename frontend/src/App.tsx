@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useEditorStore } from './store/editorStore';
 import VideoPlayer from './components/VideoPlayer';
 import TranscriptEditor from './components/TranscriptEditor';
@@ -16,6 +16,8 @@ import {
   Loader2,
   FolderSearch,
   FileInput,
+  Upload,
+  History,
 } from 'lucide-react';
 
 const IS_ELECTRON = !!window.electronAPI;
@@ -38,14 +40,20 @@ export default function App() {
   const [activePanel, setActivePanel] = useState<Panel>(null);
   const [manualPath, setManualPath] = useState('');
   const [whisperModel, setWhisperModel] = useState('base');
+  const [isUploading, setIsUploading] = useState(false);
+  const [recentUploads, setRecentUploads] = useState<Array<{ file_path: string; name: string; size: number; modified_at: number }>>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const browserUploadRef = useRef<HTMLInputElement>(null);
 
   useKeyboardShortcuts();
 
   useEffect(() => {
     if (IS_ELECTRON) {
       window.electronAPI!.getBackendUrl().then(setBackendUrl);
+      return;
     }
+
+    setBackendUrl('/api');
   }, [setBackendUrl]);
 
   const handleLoadProject = async () => {
@@ -87,6 +95,39 @@ export default function App() {
     await transcribeVideo(path);
   };
 
+  const handleBrowserUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsUploading(true);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+
+      const uploadRes = await fetch(`${backendUrl}/upload`, {
+        method: 'POST',
+        body: form,
+      });
+
+      if (!uploadRes.ok) {
+        const errText = await uploadRes.text();
+        throw new Error(`Upload failed (${uploadRes.status}): ${errText || uploadRes.statusText}`);
+      }
+      const uploadData = await uploadRes.json();
+      const uploadedPath = uploadData.file_path as string;
+
+      await fetchRecentUploads();
+      loadVideo(uploadedPath);
+      await transcribeVideo(uploadedPath);
+    } catch (err) {
+      console.error('Upload error:', err);
+      alert(`Upload failed. Check the console for details.\n\n${err}`);
+    } finally {
+      setIsUploading(false);
+      e.target.value = '';
+    }
+  };
+
   const transcribeVideo = async (path: string) => {
     setTranscribing(true, 0);
     try {
@@ -104,6 +145,34 @@ export default function App() {
     } finally {
       setTranscribing(false);
     }
+  };
+
+  const fetchRecentUploads = useCallback(async () => {
+    try {
+      const res = await fetch(`${backendUrl}/uploads?limit=12`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setRecentUploads(data.files || []);
+    } catch {
+      // best effort
+    }
+  }, [backendUrl]);
+
+  useEffect(() => {
+    if (!backendUrl) return;
+    fetchRecentUploads();
+  }, [backendUrl, fetchRecentUploads]);
+
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  };
+
+  const handleSelectRecent = async (path: string) => {
+    loadVideo(path);
+    await transcribeVideo(path);
   };
 
   const togglePanel = (panel: Panel) =>
@@ -155,12 +224,32 @@ export default function App() {
           </div>
         ) : (
           /* Browser: manual path input */
-          <div className="w-full max-w-lg space-y-3">
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-editor-warning/10 border border-editor-warning/30 rounded-lg">
-              <span className="text-editor-warning text-xs">
-                Running in browser — paste the full path to your video file below.
+          <div className="w-full max-w-lg space-y-4">
+            <div className="flex items-center gap-2 px-3 py-1.5 bg-editor-accent/10 border border-editor-accent/30 rounded-lg">
+              <span className="text-editor-accent text-xs">
+                Running in browser — upload a local file directly.
               </span>
             </div>
+
+            <input
+              ref={browserUploadRef}
+              type="file"
+              accept="video/mp4,video/avi,video/quicktime,video/x-matroska,video/webm,audio/mp4,audio/wav,audio/mpeg,audio/flac,.m4a,.mp3,.wav,.flac,.mov,.mkv,.avi,.webm"
+              onChange={handleBrowserUpload}
+              className="hidden"
+            />
+
+            <button
+              onClick={() => browserUploadRef.current?.click()}
+              disabled={isUploading || isTranscribing}
+              className="w-full flex items-center justify-center gap-2 px-5 py-3 bg-editor-accent hover:bg-editor-accent-hover disabled:opacity-40 rounded-lg text-sm text-white font-medium transition-colors"
+            >
+              {isUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+              {isUploading ? 'Uploading…' : 'Upload File & Transcribe'}
+            </button>
+
+            <div className="pt-1 border-t border-editor-border/60" />
+
             <form onSubmit={handleManualSubmit} className="flex gap-2">
               <div className="flex-1 relative">
                 <FolderSearch className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-editor-text-muted pointer-events-none" />
@@ -169,23 +258,43 @@ export default function App() {
                   type="text"
                   value={manualPath}
                   onChange={(e) => setManualPath(e.target.value)}
-                  placeholder="C:\Videos\my-video.mp4"
+                  placeholder="Or paste a server-accessible file path"
                   className="w-full pl-9 pr-3 py-2.5 bg-editor-surface border border-editor-border rounded-lg text-sm text-editor-text placeholder:text-editor-text-muted/40 focus:outline-none focus:border-editor-accent"
-                  autoFocus
                 />
               </div>
               <button
                 type="submit"
                 disabled={!manualPath.trim()}
-                className="flex items-center gap-2 px-5 py-2.5 bg-editor-accent hover:bg-editor-accent-hover disabled:opacity-40 rounded-lg text-sm text-white font-medium transition-colors whitespace-nowrap"
+                className="flex items-center gap-2 px-5 py-2.5 bg-editor-surface hover:bg-editor-surface/80 disabled:opacity-40 rounded-lg text-sm text-editor-text font-medium transition-colors whitespace-nowrap border border-editor-border"
               >
                 <Film className="w-4 h-4" />
-                Load &amp; Transcribe
+                Path
               </button>
             </form>
+
             <p className="text-[11px] text-editor-text-muted text-center">
-              Supported: MP4, AVI, MOV, MKV, WebM, M4A
+              Supported: MP4, AVI, MOV, MKV, WebM, M4A, WAV, MP3, FLAC
             </p>
+
+            {recentUploads.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-xs text-editor-text-muted">
+                  <History className="w-3.5 h-3.5" /> Recent uploads
+                </div>
+                <div className="max-h-44 overflow-y-auto rounded-lg border border-editor-border bg-editor-surface/50">
+                  {recentUploads.map((f) => (
+                    <button
+                      key={f.file_path}
+                      onClick={() => handleSelectRecent(f.file_path)}
+                      className="w-full px-3 py-2 text-left hover:bg-editor-surface border-b last:border-b-0 border-editor-border/50"
+                    >
+                      <div className="text-xs text-editor-text truncate">{f.name}</div>
+                      <div className="text-[10px] text-editor-text-muted">{formatBytes(f.size)}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

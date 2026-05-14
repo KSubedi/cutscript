@@ -14,6 +14,7 @@ export default function TranscriptEditor() {
   const deleteSelectedWords = useEditorStore((s) => s.deleteSelectedWords);
   const restoreRange = useEditorStore((s) => s.restoreRange);
   const getWordAtTime = useEditorStore((s) => s.getWordAtTime);
+  const setCurrentTime = useEditorStore((s) => s.setCurrentTime);
 
   const selectionStart = useRef<number | null>(null);
   const wasDragging = useRef(false);
@@ -92,6 +93,28 @@ export default function TranscriptEditor() {
     selectionStart.current = null;
   }, []);
 
+  const handleWordClick = useCallback(
+    (index: number, e: React.MouseEvent) => {
+      // If this click finalized a drag-selection, don't seek.
+      if (wasDragging.current) {
+        wasDragging.current = false;
+        return;
+      }
+
+      const word = words[index];
+      if (!word) return;
+
+      const video = document.querySelector('video') as HTMLVideoElement | null;
+      if (video) {
+        video.currentTime = word.start;
+      }
+      setCurrentTime(word.start);
+
+      e.stopPropagation();
+    },
+    [words, setCurrentTime],
+  );
+
   const handleClickOutside = useCallback(
     (e: React.MouseEvent) => {
       if (wasDragging.current) {
@@ -138,6 +161,7 @@ export default function TranscriptEditor() {
                   onMouseDown={(e) => handleWordMouseDown(globalIndex, e)}
                   onMouseEnter={() => handleWordMouseEnter(globalIndex)}
                   onMouseLeave={() => setHoveredWordIndex(null)}
+                  onClick={(e) => handleWordClick(globalIndex, e)}
                   className={`
                     relative px-[2px] py-[1px] rounded cursor-pointer transition-colors
                     ${isDeleted ? 'line-through text-editor-text-muted/40 bg-editor-word-deleted' : ''}
@@ -165,7 +189,7 @@ export default function TranscriptEditor() {
         </div>
       );
     },
-    [segments, deletedSet, selectedSet, activeWordIndex, hoveredWordIndex, handleWordMouseDown, handleWordMouseEnter, setHoveredWordIndex, getRangeForWord, restoreRange],
+    [segments, deletedSet, selectedSet, activeWordIndex, hoveredWordIndex, handleWordMouseDown, handleWordMouseEnter, handleWordClick, setHoveredWordIndex, getRangeForWord, restoreRange],
   );
 
   return (

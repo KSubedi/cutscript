@@ -33,13 +33,27 @@ export function useVideoSync(videoRef: React.RefObject<HTMLVideoElement | null>)
     const video = videoRef.current;
     if (!video) return;
 
+    const deleteWindows = [...deletedRanges]
+      .map((r) => ({ start: r.start, end: r.end }))
+      .sort((a, b) => a.start - b.start)
+      .reduce<Array<{ start: number; end: number }>>((acc, win) => {
+        const last = acc[acc.length - 1]
+        if (last && win.start <= last.end + 0.001) {
+          last.end = Math.max(last.end, win.end)
+        } else {
+          acc.push({ ...win })
+        }
+        return acc
+      }, [])
+
     const onTimeUpdate = () => {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = requestAnimationFrame(() => {
         const t = video.currentTime;
-        for (const range of deletedRanges) {
-          if (t >= range.start && t < range.end) {
-            video.currentTime = range.end;
+        for (const win of deleteWindows) {
+          if (t >= win.start && t < win.end) {
+            video.currentTime = win.end;
+            setCurrentTime(win.end);
             return;
           }
         }

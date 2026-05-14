@@ -86,6 +86,13 @@ def transcribe_audio(
         audio_path = file_path
 
     device = _get_device(use_gpu)
+
+    # faster-whisper/ctranslate2 in this stack does not support Apple MPS.
+    # Fall back to CPU instead of throwing 500 on Mac hosts.
+    if WHISPERX_AVAILABLE and device.type == "mps":
+        logger.warning("MPS device not supported by faster-whisper in current setup; falling back to CPU")
+        device = torch.device("cpu")
+
     model = _load_model(model_name, device)
 
     logger.info(f"Transcribing: {file_path}")

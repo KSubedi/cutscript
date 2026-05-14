@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { temporal } from 'zundo';
 import type { Word, Segment, DeletedRange, TranscriptionResult } from '../types/project';
+import { preloadWaveformAnalysis, snapDeleteWindow } from '../utils/waveformSnap';
 
 interface EditorState {
   videoPath: string | null;
@@ -34,7 +35,7 @@ interface EditorActions {
   setIsPlaying: (playing: boolean) => void;
   setSelectedWordIndices: (indices: number[]) => void;
   setHoveredWordIndex: (index: number | null) => void;
-  deleteSelectedWords: () => void;
+  deleteSelectedWords: () => Promise<void>;
   deleteWordRange: (startIndex: number, endIndex: number) => void;
   restoreRange: (rangeId: string) => void;
   setTranscribing: (active: boolean, progress?: number) => void;
@@ -82,6 +83,7 @@ export const useEditorStore = create<EditorState & EditorActions>()(
           videoPath: path,
           videoUrl: url,
         });
+        void preloadWaveformAnalysis(path, url);
       },
 
       setTranscription: (result) => {
@@ -106,18 +108,32 @@ export const useEditorStore = create<EditorState & EditorActions>()(
       setSelectedWordIndices: (indices) => set({ selectedWordIndices: indices }),
       setHoveredWordIndex: (index) => set({ hoveredWordIndex: index }),
 
-      deleteSelectedWords: () => {
-        const { selectedWordIndices, words, deletedRanges } = get();
+      deleteSelectedWords: async () => {
+        const { selectedWordIndices, words, deletedRanges, videoPath } = get();
         if (selectedWordIndices.length === 0) return;
 
         const sorted = [...selectedWordIndices].sort((a, b) => a - b);
-        const startWord = words[sorted[0]];
-        const endWord = words[sorted[sorted.length - 1]];
+        const first = sorted[0];
+        const last = sorted[sorted.length - 1];
+
+        const prev = first > 0 ? words[first - 1] : null;
+        const startWord = words[first];
+        const endWord = words[last];
+        const next = last < words.length - 1 ? words[last + 1] : null;
+
+        const rawStart = prev ? (prev.end + startWord.start) / 2 : startWord.start;
+        const rawEnd = next ? (endWord.end + next.start) / 2 : endWord.end;
+        const approxStart = Math.max(0, rawStart - 0.04);
+        const approxEnd = Math.max(approxStart, rawEnd + 0.02);
+
+        const snapped = videoPath
+          ? snapDeleteWindow(videoPath, approxStart, approxEnd)
+          : { start: approxStart, end: approxEnd };
 
         const newRange: DeletedRange = {
           id: `dr_${nextRangeId++}`,
-          start: startWord.start,
-          end: endWord.end,
+          start: snapped.start,
+          end: snapped.end,
           wordIndices: sorted,
         };
 
@@ -163,30 +179,33 @@ export const useEditorStore = create<EditorState & EditorActions>()(
         const { words, deletedRanges, duration } = get();
         if (words.length === 0) return [{ start: 0, end: duration }];
 
-        const deletedSet = new Set<number>();
-        for (const range of deletedRanges) {
-          for (const idx of range.wordIndices) deletedSet.add(idx);
-        }
-
-        const segments: Array<{ start: number; end: number }> = [];
-        let segStart: number | null = null;
-
-        for (let i = 0; i < words.length; i++) {
-          if (!deletedSet.has(i)) {
-            if (segStart === null) segStart = words[i].start;
-          } else {
-            if (segStart !== null) {
-              segments.push({ start: segStart, end: words[i - 1].end });
-              segStart = null;
+        const deleteWindows = [...deletedRanges]
+          .map((r) => ({ start: r.start, end: r.end }))
+          .sort((a, b) => a.start - b.start)
+          .reduce<Array<{ start: number; end: number }>>((acc, win) => {
+            const last = acc[acc.length - 1]
+            if (last && win.start <= last.end + 0.001) {
+              last.end = Math.max(last.end, win.end)
+            } else {
+              acc.push({ ...win })
             }
-          }
+            return acc
+          }, [])
+
+        if (deleteWindows.length === 0) return [{ start: 0, end: duration }];
+
+        const keeps: Array<{ start: number; end: number }> = [];
+        let cursor = 0;
+
+        for (const win of deleteWindows) {
+          if (win.start > cursor + 0.001) keeps.push({ start: cursor, end: win.start });
+          cursor = Math.max(cursor, win.end);
         }
 
-        if (segStart !== null) {
-          segments.push({ start: segStart, end: words[words.length - 1].end });
-        }
+        const timelineEnd = Math.max(duration || 0, words[words.length - 1].end);
+        if (cursor < timelineEnd - 0.001) keeps.push({ start: cursor, end: timelineEnd });
 
-        return segments;
+        return keeps.filter((s) => s.end - s.start > 0.01);
       },
 
       getWordAtTime: (time) => {
